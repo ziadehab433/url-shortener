@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	json "encoding/json/v2"
+	"errors"
 	"log/slog"
 	"net/http"
 	"os"
@@ -14,7 +15,8 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const address = "localhost:8080"
+const listenAddress = "localhost:8080"
+const baseUrl = "http://localhost:8080/"
 
 type reqBody struct {
 	Url string `json:"url"`
@@ -28,7 +30,7 @@ func (s *server) HandleShorten(w http.ResponseWriter, r *http.Request) {
 	var reqBody reqBody
 	err := json.UnmarshalRead(r.Body, &reqBody)
 	if err != nil {
-		w.Write([]byte("couldn't parse request body, it should look like this { 'url': 'https://example.com' }" + err.Error()))
+		http.Error(w, "body should look like this { 'url': 'https://example.com' }", http.StatusBadRequest)
 		return
 	}
 
@@ -37,17 +39,19 @@ func (s *server) HandleShorten(w http.ResponseWriter, r *http.Request) {
 		INSERT INTO urls (url) values (?)
 	`, url)
 	if err != nil {
-		slog.Warn("coudln't insert url: " + url + " into db " + err.Error())
+		slog.Warn("insert failed", "url", url, "error", err)
+		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
 
+	// TODO: put appropriate msg
 	id, err := res.LastInsertId()
 	if err != nil {
 		slog.Warn("couldn't fetch last inserted's id " + err.Error())
 		return
 	}
 
-	newUrl := address + "/" + string(b62.FormatInt(id))
+	newUrl := baseUrl + string(b62.FormatInt(id))
 	w.Write([]byte(newUrl))
 }
 
@@ -55,19 +59,23 @@ func (s *server) HandleRedirect(w http.ResponseWriter, r *http.Request) {
 	base62 := r.PathValue("string")
 	id, err := b62.ParseInt([]byte(base62))
 	if err != nil {
-		w.Write([]byte("invalid base62 id"))
+		http.Error(w, "invalid short id", http.StatusBadRequest)
 		return
 	}
 
-	row := s.db.QueryRow("SELECT url FROM urls WHERE id = ?", id)
 	var url string
-	if err := row.Scan(&url); err != nil {
-		w.Write([]byte("there are no target urls for " + address + "/" + base62 + " (target urls get deleted after 2 days)"))
+	err = s.db.QueryRow("SELECT url FROM urls WHERE id = ?", id).row.Scan(&url)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		http.Error(w, "short url not found or expired", http.StatusNotFound)
+		return
+	case err != nil:
+		slog.Error("lookup failed", "id", id, "error", err)
+		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
 
-	w.Header().Set("Location", url)
-	w.WriteHeader(http.StatusMovedPermanently)
+	http.Redirect(w, r, url, http.StatusFound)
 }
 
 func (s *server) HandleHomePage(w http.ResponseWriter, r *http.Request) {
@@ -98,15 +106,16 @@ func (s *server) cleanUp(ctx context.Context, interval time.Duration, maxAge tim
 }
 
 func main() {
+	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
+	slog.SetDefault(logger)
+
 	db, err := sql.Open("sqlite", "bridge.db")
 	if err != nil {
 		slog.Error("couldn't open db " + err.Error())
 		os.Exit(1)
 	}
+	defer db.Close()
 	initDB(db)
-
-	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
-	slog.SetDefault(logger)
 
 	server := &server{db: db}
 
@@ -119,10 +128,10 @@ func main() {
 	mux.HandleFunc("GET /{string}", server.HandleRedirect)
 	mux.HandleFunc("GET /", server.HandleHomePage)
 
-	slog.Info("server listening on " + address + "...")
-	err = http.ListenAndServe(address, mux)
+	slog.Info("server listening on " + listenAddress + "...")
+	err = http.ListenAndServe(listenAddress, mux)
 	if err != nil {
-		slog.Error("error listening on socket " + address + " " + err.Error())
+		slog.Error("error listening on socket " + listenAddress + " " + err.Error())
 	}
 }
 
