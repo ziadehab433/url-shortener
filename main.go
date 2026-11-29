@@ -64,7 +64,7 @@ func (s *server) HandleRedirect(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var url string
-	err = s.db.QueryRow("SELECT url FROM urls WHERE id = ?", id).row.Scan(&url)
+	err = s.db.QueryRow("SELECT url FROM urls WHERE id = ?", id).Scan(&url)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		http.Error(w, "short url not found or expired", http.StatusNotFound)
@@ -121,7 +121,7 @@ func main() {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go server.cleanUp(ctx, 5*time.Second, 2*24*time.Hour)
+	go server.cleanUp(ctx, 3*time.Hour, 2*24*time.Hour)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /shorten", server.HandleShorten)
@@ -144,7 +144,15 @@ func initDB(db *sql.DB) {
 		)
 	`)
 	if err != nil {
-		slog.Error("couldn't initialise db " + err.Error())
+		slog.Error("couldn't initialise db ")
+		os.Exit(1)
+	}
+
+	_, err = db.Exec(`
+		CREATE INDEX IF NOT EXISTS idx_urls_created_at ON urls(created_at)
+	`)
+	if err != nil { 
+		slog.Error("failed to create index")
 		os.Exit(1)
 	}
 }
