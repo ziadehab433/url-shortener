@@ -87,6 +87,7 @@ func (s *server) HandleHomePage(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) cleanUp(ctx context.Context, interval time.Duration, maxAge time.Duration) {
 	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
