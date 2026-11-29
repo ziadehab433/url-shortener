@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	json "encoding/json/v2"
 	"log/slog"
 	"net/http"
 	"os"
+	"time"
 
 	b62 "github.com/jxskiss/base62"
 
@@ -36,7 +38,7 @@ func (s *server) HandleShorten(w http.ResponseWriter, r *http.Request) {
 	`, url)
 	if err != nil {
 		slog.Warn("coudln't insert url: " + url + " into db " + err.Error())
-		return 
+		return
 	}
 
 	id, err := res.LastInsertId()
@@ -75,6 +77,26 @@ func (s *server) HandleHomePage(w http.ResponseWriter, r *http.Request) {
 	`))
 }
 
+func (s *server) cleanUp(ctx context.Context, interval time.Duration, maxAge time.Duration) {
+	ticker := time.NewTicker(interval)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			res, err := s.db.ExecContext(ctx, `
+				DELETE FROM urls WHERE created_at < ?
+			`, time.Now().Add(-maxAge).Unix())
+			if err != nil {
+				slog.Error("couldn't delete old urls from db " + err.Error())
+				os.Exit(1)
+			}
+			n, _ := res.RowsAffected()
+			slog.Info("clean up", "count", n)
+		}
+	}
+}
+
 func main() {
 	db, err := sql.Open("sqlite", "bridge.db")
 	if err != nil {
@@ -87,6 +109,10 @@ func main() {
 	slog.SetDefault(logger)
 
 	server := &server{db: db}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go server.cleanUp(ctx, 5*time.Second, 2*24*time.Hour)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /shorten", server.HandleShorten)
