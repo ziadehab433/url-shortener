@@ -16,25 +16,25 @@ import (
 )
 
 const listenAddress = "localhost:8080"
-const baseUrl = "http://localhost:8080/"
+const baseURL = "http://localhost:8080/"
 
 type reqBody struct {
-	Url string `json:"url"`
+	URL string `json:"url"`
 }
 
 type server struct {
 	db *sql.DB
 }
 
-func (s *server) HandleShorten(w http.ResponseWriter, r *http.Request) {
-	var reqBody reqBody
-	err := json.UnmarshalRead(r.Body, &reqBody)
+func (s *server) handleShorten(w http.ResponseWriter, r *http.Request) {
+	var Body reqBody
+	err := json.UnmarshalRead(r.Body, &Body)
 	if err != nil {
 		http.Error(w, "body should look like this { 'url': 'https://example.com' }", http.StatusBadRequest)
 		return
 	}
 
-	url := reqBody.Url
+	url := Body.URL
 	res, err := s.db.Exec(`
 		INSERT INTO urls (url) values (?)
 	`, url)
@@ -51,11 +51,11 @@ func (s *server) HandleShorten(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	newUrl := baseUrl + string(b62.FormatInt(id))
-	w.Write([]byte(newUrl))
+	newURL := baseURL + string(b62.FormatInt(id))
+	w.Write([]byte(newURL))
 }
 
-func (s *server) HandleRedirect(w http.ResponseWriter, r *http.Request) {
+func (s *server) handleRedirect(w http.ResponseWriter, r *http.Request) {
 	base62 := r.PathValue("string")
 	id, err := b62.ParseInt([]byte(base62))
 	if err != nil {
@@ -78,7 +78,7 @@ func (s *server) HandleRedirect(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, url, http.StatusFound)
 }
 
-func (s *server) HandleHomePage(w http.ResponseWriter, r *http.Request) {
+func (s *server) handleHomePage(w http.ResponseWriter, r *http.Request) {
 	w.Write([]byte(`
 	Welcome to Url-shortener to shorten a url send a POST request to /shorten
 	with the url in the payload like this example { 'url': 'https://example.com' }
@@ -98,7 +98,7 @@ func (s *server) cleanUp(ctx context.Context, interval time.Duration, maxAge tim
 			`, time.Now().Add(-maxAge).Unix())
 			if err != nil {
 				slog.Error("couldn't delete old urls from db " + err.Error())
-				os.Exit(1)
+				return
 			}
 			n, _ := res.RowsAffected()
 			slog.Info("clean up", "count", n)
@@ -116,18 +116,20 @@ func main() {
 		os.Exit(1)
 	}
 	defer db.Close()
-	initDB(db)
+	if err := initDB(db); err != nil { 
+		os.Exit(1)
+	}
 
-	server := &server{db: db}
+	srv := &server{db: db}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go server.cleanUp(ctx, 3*time.Hour, 2*24*time.Hour)
+	go srv.cleanUp(ctx, 3*time.Hour, 2*24*time.Hour)
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /shorten", server.HandleShorten)
-	mux.HandleFunc("GET /{string}", server.HandleRedirect)
-	mux.HandleFunc("GET /", server.HandleHomePage)
+	mux.HandleFunc("POST /shorten", srv.handleShorten)
+	mux.HandleFunc("GET /{string}", srv.handleRedirect)
+	mux.HandleFunc("GET /", srv.handleHomePage)
 
 	slog.Info("server listening on " + listenAddress + "...")
 	err = http.ListenAndServe(listenAddress, mux)
@@ -136,7 +138,7 @@ func main() {
 	}
 }
 
-func initDB(db *sql.DB) {
+func initDB(db *sql.DB) error {
 	_, err := db.Exec(`
 		CREATE TABLE IF NOT EXISTS urls ( 
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -146,7 +148,7 @@ func initDB(db *sql.DB) {
 	`)
 	if err != nil {
 		slog.Error("couldn't initialise db ")
-		os.Exit(1)
+		return err
 	}
 
 	_, err = db.Exec(`
@@ -154,6 +156,8 @@ func initDB(db *sql.DB) {
 	`)
 	if err != nil { 
 		slog.Error("failed to create index")
-		os.Exit(1)
+		return err
 	}
+
+	return nil
 }
